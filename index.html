@@ -37,21 +37,32 @@
       <button class="btn" id="cropFullBtn">Whole Photo</button>
       <button class="btn" id="cropCancelBtn">Cancel</button>
       <button class="btn btn-primary" id="cropApplyBtn">Apply Crop</button>
+      <button class="btn btn-primary" id="cropDownloadBtn">Download</button>
     </div>
 
-    <div class="canvas-wrap" id="canvasWrap">
-      <p class="placeholder" id="placeholder">No photo yet — click "Upload Photo" or drag &amp; drop an image here to
-        get started</p>
-      <div class="canvas-stack" id="canvasStack" hidden>
-        <canvas id="baseCanvas"></canvas>
-        <canvas id="overlayCanvas"></canvas>
+    <div class="editor">
+      <div class="canvas-wrap" id="canvasWrap">
+        <p class="placeholder" id="placeholder">No photo yet — click "Upload Photo" or drag &amp; drop an image here to
+          get started</p>
+        <div class="canvas-stack" id="canvasStack" hidden>
+          <canvas id="baseCanvas"></canvas>
+          <canvas id="overlayCanvas"></canvas>
+        </div>
       </div>
+
+      <aside class="previews" id="previews" aria-label="Discord avatar previews" hidden>
+        <p class="previews-title">Discord preview</p>
+        <div class="avatar"><canvas data-size="128"></canvas></div>
+        <div class="avatar"><canvas data-size="80"></canvas></div>
+        <div class="avatar"><canvas data-size="40"></canvas></div>
+        <div class="avatar avatar-online"><canvas data-size="32"></canvas></div>
+      </aside>
     </div>
 
     <p class="hint" id="hatHint">Drag the hat to move it. Drag a corner to resize (hold Shift to keep its proportions). Drag just
       outside a corner to rotate.</p>
     <p class="hint" id="cropHint" hidden>Drag inside the box to move it. Drag a corner to resize. Untick Square for any
-      shape. You can come back and change the crop later.</p>
+      shape. Download saves what's in the box, and you can keep adjusting to save more versions.</p>
   </div>
 
   <script src="script.js"></script>

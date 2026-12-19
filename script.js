@@ -13,6 +13,9 @@
   const cropFullBtn = document.getElementById("cropFullBtn");
   const cropCancelBtn = document.getElementById("cropCancelBtn");
   const cropApplyBtn = document.getElementById("cropApplyBtn");
+  const previews = document.getElementById("previews");
+  const previewCanvases = Array.from(previews.querySelectorAll("canvas")); // largest first
+  const cropDownloadBtn = document.getElementById("cropDownloadBtn");
   const hatHint = document.getElementById("hatHint");
   const cropHint = document.getElementById("cropHint");
   const placeholder = document.getElementById("placeholder");
@@ -188,6 +191,33 @@
     overlayCtx.fillRect(0, 0, overlayCanvas.width, overlayCanvas.height);
     overlayCtx.clearRect(r.x, r.y, r.w, r.h);
 
+    const cx = r.x + r.w / 2;
+    const cy = r.y + r.h / 2;
+    const radius = Math.min(r.w, r.h) / 2;
+
+    // lightly dim what is saved but hidden by a round avatar
+    overlayCtx.fillStyle = "rgba(0, 0, 0, 0.35)";
+    overlayCtx.beginPath();
+    overlayCtx.rect(r.x, r.y, r.w, r.h);
+    overlayCtx.arc(cx, cy, radius, 0, Math.PI * 2);
+    overlayCtx.fill("evenodd");
+
+    // guide lines: avatar circle and center lines
+    overlayCtx.lineWidth = 1.5 * displayScale;
+    overlayCtx.setLineDash([8 * displayScale, 6 * displayScale]);
+    overlayCtx.strokeStyle = "#ffffff";
+    overlayCtx.beginPath();
+    overlayCtx.arc(cx, cy, radius, 0, Math.PI * 2);
+    overlayCtx.stroke();
+    overlayCtx.strokeStyle = "rgba(255, 235, 59, 0.8)";
+    overlayCtx.beginPath();
+    overlayCtx.moveTo(cx, r.y);
+    overlayCtx.lineTo(cx, r.y + r.h);
+    overlayCtx.moveTo(r.x, cy);
+    overlayCtx.lineTo(r.x + r.w, cy);
+    overlayCtx.stroke();
+    overlayCtx.setLineDash([]);
+
     overlayCtx.strokeStyle = "#ffffff";
     overlayCtx.lineWidth = 2 * displayScale;
     overlayCtx.strokeRect(r.x, r.y, r.w, r.h);
@@ -203,9 +233,39 @@
     overlayCtx.restore();
   }
 
+  // Discord avatars are round, so show the centered square of whatever would be downloaded
+  function drawPreviews() {
+    if (!photoImage) return;
+    const view = currentView();
+    const square = centeredSquare(cropDraft || crop);
+    let source = baseCanvas;
+    let sx = square.x - view.x;
+    let sy = square.y - view.y;
+    let sourceSize = square.w;
+
+    for (const canvas of previewCanvases) {
+      const cssSize = Number(canvas.dataset.size);
+      const size = Math.round(cssSize * (window.devicePixelRatio || 1));
+      canvas.width = size; // also clears the canvas
+      canvas.height = size;
+      canvas.style.width = canvas.style.height = `${cssSize}px`;
+      const ctx = canvas.getContext("2d");
+      ctx.imageSmoothingQuality = "high";
+      ctx.drawImage(source, sx, sy, sourceSize, sourceSize, 0, 0, size, size);
+
+      if (source === baseCanvas) {
+        // shrink the smaller ones from the largest preview, so big photos stay fast to drag on
+        source = canvas;
+        sx = sy = 0;
+        sourceSize = size;
+      }
+    }
+  }
+
   function render() {
     drawBase();
     drawOverlay();
+    drawPreviews();
   }
 
   // resize the canvases to the current view, then redraw
@@ -248,6 +308,7 @@
           hat = makeDefaultHat(crop);
           placeholder.hidden = true;
           canvasStack.hidden = false;
+          previews.hidden = false;
           resetHatBtn.disabled = false;
           flipHatBtn.disabled = false;
           cropBtn.disabled = false;
@@ -387,17 +448,21 @@
 
   cropCancelBtn.addEventListener("click", () => setCropDraft(null));
 
-  cropApplyBtn.addEventListener("click", () => {
-    // snap to whole pixels so the cropped photo stays sharp
+  // snap to whole pixels so the cropped photo stays sharp
+  function snapToPixels(r) {
     const full = fullPhotoRect();
-    const w = Math.max(1, Math.round(cropDraft.w));
-    const h = Math.max(1, Math.round(cropDraft.h));
-    crop = {
-      x: Math.min(Math.round(cropDraft.x), full.w - w),
-      y: Math.min(Math.round(cropDraft.y), full.h - h),
+    const w = Math.max(1, Math.round(r.w));
+    const h = Math.max(1, Math.round(r.h));
+    return {
+      x: Math.min(Math.round(r.x), full.w - w),
+      y: Math.min(Math.round(r.y), full.h - h),
       w,
       h,
     };
+  }
+
+  cropApplyBtn.addEventListener("click", () => {
+    crop = snapToPixels(cropDraft);
     setCropDraft(null);
   });
 
@@ -415,9 +480,20 @@
     setTimeout(() => URL.revokeObjectURL(link.href), 60000);
   }
 
+  // the image to save; while cropping, that's whatever is inside the crop box right now
+  function getOutputCanvas() {
+    if (!cropDraft) return baseCanvas;
+    const { x, y, w, h } = snapToPixels(cropDraft);
+    const canvas = document.createElement("canvas");
+    canvas.width = w;
+    canvas.height = h;
+    canvas.getContext("2d").drawImage(baseCanvas, x, y, w, h, 0, 0, w, h);
+    return canvas;
+  }
+
   async function saveImage() {
     // start encoding now, but open the dialog right away: browsers only allow it just after a click
-    const blobPromise = new Promise((resolve) => baseCanvas.toBlob(resolve, "image/png"));
+    const blobPromise = new Promise((resolve) => getOutputCanvas().toBlob(resolve, "image/png"));
 
     let fileHandle = null;
     if (window.showSaveFilePicker) {
@@ -443,18 +519,21 @@
     await writable.close();
   }
 
-  downloadBtn.addEventListener("click", async () => {
+  async function handleDownload() {
     if (!photoImage) return;
-    downloadBtn.disabled = true; // the image must not be saved twice at once
+    downloadBtn.disabled = cropDownloadBtn.disabled = true; // the image must not be saved twice at once
     try {
       await saveImage();
     } catch (err) {
       console.error(err);
       alert("Couldn't save the image. Please try again.");
     } finally {
-      downloadBtn.disabled = false;
+      downloadBtn.disabled = cropDownloadBtn.disabled = false;
     }
-  });
+  }
+
+  downloadBtn.addEventListener("click", handleDownload);
+  cropDownloadBtn.addEventListener("click", handleDownload);
 
   // ---- Pointer interaction ----
 

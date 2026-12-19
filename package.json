@@ -1,0 +1,7 @@
+{
+  "name": "santa-hat-pfp",
+  "private": true,
+  "scripts": {
+    "start": "npx --yes http-server@14 . -a 127.0.0.1 -c-1 -o"
+  }
+}
