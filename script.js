@@ -5,7 +5,16 @@
   const pasteBtn = document.getElementById("pasteBtn");
   const resetHatBtn = document.getElementById("resetHatBtn");
   const flipHatBtn = document.getElementById("flipHatBtn");
+  const cropBtn = document.getElementById("cropBtn");
   const downloadBtn = document.getElementById("downloadBtn");
+  const mainToolbar = document.getElementById("mainToolbar");
+  const cropToolbar = document.getElementById("cropToolbar");
+  const cropSquare = document.getElementById("cropSquare");
+  const cropFullBtn = document.getElementById("cropFullBtn");
+  const cropCancelBtn = document.getElementById("cropCancelBtn");
+  const cropApplyBtn = document.getElementById("cropApplyBtn");
+  const hatHint = document.getElementById("hatHint");
+  const cropHint = document.getElementById("cropHint");
   const placeholder = document.getElementById("placeholder");
   const canvasWrap = document.getElementById("canvasWrap");
   const canvasStack = document.getElementById("canvasStack");
@@ -17,13 +26,16 @@
   const HANDLE_RADIUS = 14;
   const ROTATE_RING_GAP = 18; // extra hit-radius beyond a corner handle that triggers rotate instead of resize
   const MIN_SIZE = 24;
+  const DEFAULT_FILENAME = "santa-hat-pfp.png";
 
   const hatImage = new Image();
   hatImage.src = "santahat.png";
 
   let photoImage = null;
+  // the hat and crop are both in full-photo coordinates, so changing the crop never moves the hat
   let hat = null; // { cx, cy, w, h, angle, flip }
-  let defaultHat = null;
+  let crop = null; // { x, y, w, h } region that is shown and downloaded
+  let cropDraft = null; // the crop being edited; non-null only while in crop mode
 
   const CORNER_MULT = {
     tl: { x: -1, y: -1 },
@@ -72,11 +84,22 @@
     return Math.abs(local.x) <= h.w / 2 && Math.abs(local.y) <= h.h / 2;
   }
 
+  function fullPhotoRect() {
+    return { x: 0, y: 0, w: photoImage.naturalWidth, h: photoImage.naturalHeight };
+  }
+
+  // the part of the photo the canvases currently show
+  function currentView() {
+    return cropDraft ? fullPhotoRect() : crop;
+  }
+
   function drawBase() {
     baseCtx.clearRect(0, 0, baseCanvas.width, baseCanvas.height);
-    if (photoImage) {
-      baseCtx.drawImage(photoImage, 0, 0, baseCanvas.width, baseCanvas.height);
-    }
+    if (!photoImage) return;
+    const view = currentView();
+    baseCtx.save();
+    baseCtx.translate(-view.x, -view.y);
+    baseCtx.drawImage(photoImage, 0, 0);
     if (hat && hatImage.complete) {
       baseCtx.save();
       baseCtx.translate(hat.cx, hat.cy);
@@ -85,12 +108,18 @@
       baseCtx.drawImage(hatImage, -hat.w / 2, -hat.h / 2, hat.w, hat.h);
       baseCtx.restore();
     }
+    baseCtx.restore();
   }
 
   function drawOverlay() {
     overlayCtx.clearRect(0, 0, overlayCanvas.width, overlayCanvas.height);
     if (!hat) return;
+    if (cropDraft) {
+      drawCropOverlay();
+      return;
+    }
 
+    const view = currentView();
     const corners = getAllCorners(hat);
 
     // scale visual sizes relative to canvas internal resolution so they
@@ -101,6 +130,7 @@
     const rotateR = (HANDLE_RADIUS + ROTATE_RING_GAP) * displayScale;
 
     overlayCtx.save();
+    overlayCtx.translate(-view.x, -view.y);
     overlayCtx.strokeStyle = "#ff5252";
     overlayCtx.lineWidth = lineWidth;
     overlayCtx.setLineDash([6 * displayScale, 4 * displayScale]);
@@ -140,9 +170,49 @@
     overlayCtx.restore();
   }
 
+  function getCropCorners(r) {
+    return {
+      tl: { x: r.x, y: r.y },
+      tr: { x: r.x + r.w, y: r.y },
+      br: { x: r.x + r.w, y: r.y + r.h },
+      bl: { x: r.x, y: r.y + r.h },
+    };
+  }
+
+  function drawCropOverlay() {
+    const r = cropDraft;
+    const displayScale = overlayCanvas.width / overlayCanvas.getBoundingClientRect().width || 1;
+
+    overlayCtx.save();
+    overlayCtx.fillStyle = "rgba(0, 0, 0, 0.6)";
+    overlayCtx.fillRect(0, 0, overlayCanvas.width, overlayCanvas.height);
+    overlayCtx.clearRect(r.x, r.y, r.w, r.h);
+
+    overlayCtx.strokeStyle = "#ffffff";
+    overlayCtx.lineWidth = 2 * displayScale;
+    overlayCtx.strokeRect(r.x, r.y, r.w, r.h);
+
+    overlayCtx.fillStyle = "#ffffff";
+    overlayCtx.strokeStyle = "#ff5252";
+    for (const c of Object.values(getCropCorners(r))) {
+      overlayCtx.beginPath();
+      overlayCtx.arc(c.x, c.y, HANDLE_RADIUS * displayScale, 0, Math.PI * 2);
+      overlayCtx.fill();
+      overlayCtx.stroke();
+    }
+    overlayCtx.restore();
+  }
+
   function render() {
     drawBase();
     drawOverlay();
+  }
+
+  // resize the canvases to the current view, then redraw
+  function refreshView() {
+    const view = currentView();
+    setupCanvasSize(view.w, view.h);
+    render();
   }
 
   function setupCanvasSize(width, height) {
@@ -152,13 +222,13 @@
     overlayCanvas.height = height;
   }
 
-  function makeDefaultHat(photoW, photoH) {
+  function makeDefaultHat(area) {
     const hatAspect = hatImage.naturalWidth / hatImage.naturalHeight || 1;
-    const w = photoW * 0.42;
+    const w = area.w * 0.42;
     const h = w / hatAspect;
     return {
-      cx: photoW * 0.42,
-      cy: h * 0.55,
+      cx: area.x + area.w * 0.42,
+      cy: area.y + h * 0.55,
       w,
       h,
       angle: -0.18,
@@ -171,18 +241,18 @@
     reader.onload = (e) => {
       const img = new Image();
       img.onload = () => {
-        photoImage = img;
-        setupCanvasSize(img.naturalWidth, img.naturalHeight);
-
         const start = () => {
-          hat = makeDefaultHat(img.naturalWidth, img.naturalHeight);
-          defaultHat = { ...hat };
+          pointerUp();
+          photoImage = img;
+          crop = fullPhotoRect();
+          hat = makeDefaultHat(crop);
           placeholder.hidden = true;
           canvasStack.hidden = false;
           resetHatBtn.disabled = false;
           flipHatBtn.disabled = false;
+          cropBtn.disabled = false;
           downloadBtn.disabled = false;
-          render();
+          setCropDraft(null);
         };
 
         if (hatImage.complete && hatImage.naturalWidth) {
@@ -271,8 +341,8 @@
   });
 
   resetHatBtn.addEventListener("click", () => {
-    if (!defaultHat || !photoImage) return;
-    hat = { ...defaultHat };
+    if (!photoImage) return;
+    hat = makeDefaultHat(crop);
     render();
   });
 
@@ -282,32 +352,184 @@
     render();
   });
 
-  downloadBtn.addEventListener("click", () => {
+  // ---- Crop mode ----
+
+  // pass a rect to enter (or update) crop mode, or null to leave it
+  function setCropDraft(rect) {
+    cropDraft = rect;
+    mainToolbar.hidden = !!rect;
+    cropToolbar.hidden = !rect;
+    hatHint.hidden = !!rect;
+    cropHint.hidden = !rect;
+    canvasWrap.style.cursor = "default";
+    refreshView();
+  }
+
+  function centeredSquare(r) {
+    const size = Math.min(r.w, r.h);
+    return { x: r.x + (r.w - size) / 2, y: r.y + (r.h - size) / 2, w: size, h: size };
+  }
+
+  cropBtn.addEventListener("click", () => {
     if (!photoImage) return;
+    setCropDraft(cropSquare.checked ? centeredSquare(crop) : { ...crop });
+  });
+
+  cropSquare.addEventListener("change", () => {
+    if (cropDraft && cropSquare.checked) setCropDraft(centeredSquare(cropDraft));
+  });
+
+  cropFullBtn.addEventListener("click", () => {
+    const full = fullPhotoRect();
+    if (full.w !== full.h) cropSquare.checked = false;
+    setCropDraft(full);
+  });
+
+  cropCancelBtn.addEventListener("click", () => setCropDraft(null));
+
+  cropApplyBtn.addEventListener("click", () => {
+    // snap to whole pixels so the cropped photo stays sharp
+    const full = fullPhotoRect();
+    const w = Math.max(1, Math.round(cropDraft.w));
+    const h = Math.max(1, Math.round(cropDraft.h));
+    crop = {
+      x: Math.min(Math.round(cropDraft.x), full.w - w),
+      y: Math.min(Math.round(cropDraft.y), full.h - h),
+      w,
+      h,
+    };
+    setCropDraft(null);
+  });
+
+  // ---- Download ----
+
+  function downloadWithPrompt(blob) {
+    const answer = prompt("Save image as:", DEFAULT_FILENAME);
+    if (answer === null) return;
+    let name = answer.trim() || DEFAULT_FILENAME;
+    if (!/\.png$/i.test(name)) name += ".png";
     const link = document.createElement("a");
-    link.download = "santa-hat-pfp.png";
-    link.href = baseCanvas.toDataURL("image/png");
+    link.download = name;
+    link.href = URL.createObjectURL(blob);
     link.click();
+    setTimeout(() => URL.revokeObjectURL(link.href), 60000);
+  }
+
+  async function saveImage() {
+    // start encoding now, but open the dialog right away: browsers only allow it just after a click
+    const blobPromise = new Promise((resolve) => baseCanvas.toBlob(resolve, "image/png"));
+
+    let fileHandle = null;
+    if (window.showSaveFilePicker) {
+      try {
+        fileHandle = await window.showSaveFilePicker({
+          suggestedName: DEFAULT_FILENAME,
+          types: [{ description: "PNG image", accept: { "image/png": [".png"] } }],
+        });
+      } catch (err) {
+        if (err.name === "AbortError") return; // user cancelled the dialog
+        // otherwise the dialog isn't allowed here, so ask for a name instead
+      }
+    }
+
+    const blob = await blobPromise;
+    if (!blob) throw new Error("Could not encode the image");
+    if (!fileHandle) {
+      downloadWithPrompt(blob);
+      return;
+    }
+    const writable = await fileHandle.createWritable();
+    await writable.write(blob);
+    await writable.close();
+  }
+
+  downloadBtn.addEventListener("click", async () => {
+    if (!photoImage) return;
+    downloadBtn.disabled = true; // the image must not be saved twice at once
+    try {
+      await saveImage();
+    } catch (err) {
+      console.error(err);
+      alert("Couldn't save the image. Please try again.");
+    } finally {
+      downloadBtn.disabled = false;
+    }
   });
 
   // ---- Pointer interaction ----
 
-  let dragMode = null; // "move" | "resize" | "rotate"
+  let dragMode = null; // "move" | "resize" | "rotate" | "crop-move" | "crop-resize"
   let dragHandle = null;
   let dragStart = null; // { x, y } canvas coords at gesture start
   let hatStart = null; // snapshot of hat at gesture start
+  let cropStart = null; // snapshot of cropDraft at gesture start
   let resizeAnchor = null; // { x, y } fixed canvas point during resize
   let resizeOppositeName = null;
   let rotateStartAngle = null; // pointer angle (from hat center) at gesture start
 
+  // pointer position in full-photo coordinates
   function canvasCoordsFromEvent(evt) {
+    const view = currentView();
     const rect = overlayCanvas.getBoundingClientRect();
     const point = evt.touches && evt.touches.length ? evt.touches[0] : evt;
     const scaleX = overlayCanvas.width / rect.width;
     const scaleY = overlayCanvas.height / rect.height;
     return {
-      x: (point.clientX - rect.left) * scaleX,
-      y: (point.clientY - rect.top) * scaleY,
+      x: view.x + (point.clientX - rect.left) * scaleX,
+      y: view.y + (point.clientY - rect.top) * scaleY,
+    };
+  }
+
+  function hitTestCrop(px, py) {
+    const rect = overlayCanvas.getBoundingClientRect();
+    const radius = (HANDLE_RADIUS + 10) * (overlayCanvas.width / rect.width || 1);
+    // nearest corner wins, so a small box can still be resized from any corner
+    let best = null;
+    let bestDistance = radius;
+    for (const [name, c] of Object.entries(getCropCorners(cropDraft))) {
+      const distance = Math.hypot(px - c.x, py - c.y);
+      if (distance <= bestDistance) {
+        best = { type: "crop-resize", corner: name };
+        bestDistance = distance;
+      }
+    }
+    if (best) return best;
+    const r = cropDraft;
+    const inside = px >= r.x && px <= r.x + r.w && py >= r.y && py <= r.y + r.h;
+    return inside ? { type: "crop-move" } : null;
+  }
+
+  function clamp(value, min, max) {
+    return Math.min(max, Math.max(min, value));
+  }
+
+  function moveCrop(x, y) {
+    const full = fullPhotoRect();
+    cropDraft.x = clamp(cropStart.x + (x - dragStart.x), 0, full.w - cropStart.w);
+    cropDraft.y = clamp(cropStart.y + (y - dragStart.y), 0, full.h - cropStart.h);
+  }
+
+  function resizeCrop(x, y) {
+    const full = fullPhotoRect();
+    const sign = CORNER_SIGN[dragHandle];
+    const anchor = resizeAnchor;
+    // room between the fixed corner and the photo's edge
+    const maxW = sign.x > 0 ? full.w - anchor.x : anchor.x;
+    const maxH = sign.y > 0 ? full.h - anchor.y : anchor.y;
+    let w = (x - anchor.x) * sign.x;
+    let h = (y - anchor.y) * sign.y;
+    if (cropSquare.checked) {
+      const max = Math.min(maxW, maxH);
+      w = h = clamp(Math.max(w, h), Math.min(MIN_SIZE, max), max);
+    } else {
+      w = clamp(w, Math.min(MIN_SIZE, maxW), maxW);
+      h = clamp(h, Math.min(MIN_SIZE, maxH), maxH);
+    }
+    cropDraft = {
+      x: sign.x > 0 ? anchor.x : anchor.x - w,
+      y: sign.y > 0 ? anchor.y : anchor.y - h,
+      w,
+      h,
     };
   }
 
@@ -341,14 +563,20 @@
 
   function pointerDown(evt) {
     if (!hat) return;
-    evt.preventDefault();
     const { x, y } = canvasCoordsFromEvent(evt);
 
-    const handleHit = hitTestHandle(x, y);
+    const handleHit = cropDraft ? hitTestCrop(x, y) : hitTestHandle(x, y);
     dragStart = { x, y };
     hatStart = { ...hat };
 
-    if (handleHit && handleHit.type === "rotate") {
+    if (cropDraft) {
+      dragMode = handleHit ? handleHit.type : null;
+      cropStart = { ...cropDraft };
+      if (dragMode === "crop-resize") {
+        dragHandle = handleHit.corner;
+        resizeAnchor = getCropCorners(cropDraft)[OPPOSITE[handleHit.corner]];
+      }
+    } else if (handleHit && handleHit.type === "rotate") {
       dragMode = "rotate";
       rotateStartAngle = Math.atan2(y - hat.cy, x - hat.cx);
     } else if (handleHit && handleHit.type === "resize") {
@@ -361,6 +589,9 @@
     } else {
       dragMode = null;
     }
+
+    // leave touches on the empty frame alone so the page can still scroll from there
+    if (dragMode || evt.target === overlayCanvas) evt.preventDefault();
 
     if (dragMode) {
       window.addEventListener("mousemove", pointerMove);
@@ -375,7 +606,11 @@
     evt.preventDefault();
     const { x, y } = canvasCoordsFromEvent(evt);
 
-    if (dragMode === "move") {
+    if (dragMode === "crop-move") {
+      moveCrop(x, y);
+    } else if (dragMode === "crop-resize") {
+      resizeCrop(x, y);
+    } else if (dragMode === "move") {
       hat.cx = hatStart.cx + (x - dragStart.x);
       hat.cy = hatStart.cy + (y - dragStart.y);
     } else if (dragMode === "rotate") {
@@ -425,21 +660,22 @@
     window.removeEventListener("touchend", pointerUp);
   }
 
-  overlayCanvas.addEventListener("mousedown", pointerDown);
-  overlayCanvas.addEventListener("touchstart", pointerDown, { passive: false });
+  // listen on the surrounding frame, not just the canvas, so handles at the photo's edge are easy to grab
+  canvasWrap.addEventListener("mousedown", pointerDown);
+  canvasWrap.addEventListener("touchstart", pointerDown, { passive: false });
 
-  overlayCanvas.addEventListener("mousemove", (evt) => {
+  canvasWrap.addEventListener("mousemove", (evt) => {
     if (dragMode || !hat) return;
     const { x, y } = canvasCoordsFromEvent(evt);
-    const hit = hitTestHandle(x, y);
+    const hit = cropDraft ? hitTestCrop(x, y) : hitTestHandle(x, y);
     if (hit && hit.type === "rotate") {
-      overlayCanvas.style.cursor = "grab";
-    } else if (hit && hit.type === "resize") {
-      overlayCanvas.style.cursor = hit.corner === "tl" || hit.corner === "br" ? "nwse-resize" : "nesw-resize";
-    } else if (pointInHat(x, y, hat)) {
-      overlayCanvas.style.cursor = "move";
+      canvasWrap.style.cursor = "grab";
+    } else if (hit && (hit.type === "resize" || hit.type === "crop-resize")) {
+      canvasWrap.style.cursor = hit.corner === "tl" || hit.corner === "br" ? "nwse-resize" : "nesw-resize";
+    } else if (cropDraft ? hit : pointInHat(x, y, hat)) {
+      canvasWrap.style.cursor = "move";
     } else {
-      overlayCanvas.style.cursor = "default";
+      canvasWrap.style.cursor = "default";
     }
   });
 
